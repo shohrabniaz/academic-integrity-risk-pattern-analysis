@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Academic Integrity Risk Patterns — Dashboard</title>
+  <style>
+    :root {
+      --bg: #0f172a; --panel: #1e293b; --ink: #e2e8f0; --muted: #94a3b8;
+      --high: #ef4444; --medium: #f59e0b; --low: #22c55e; --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+           background: var(--bg); color: var(--ink); line-height: 1.5; }
+    header { padding: 1.5rem 2rem; border-bottom: 1px solid #334155; }
+    h1 { margin: 0 0 .25rem; font-size: 1.4rem; }
+    .sub { color: var(--muted); font-size: .9rem; }
+    .banner { background: #422006; color: #fde68a; padding: .6rem 2rem;
+              font-size: .85rem; border-bottom: 1px solid #92400e; }
+    main { padding: 1.5rem 2rem; max-width: 1100px; margin: 0 auto; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+             gap: 1rem; margin-bottom: 1.5rem; }
+    .card { background: var(--panel); border-radius: 10px; padding: 1rem 1.2rem;
+            border: 1px solid #334155; }
+    .card .n { font-size: 1.8rem; font-weight: 700; }
+    .card .l { color: var(--muted); font-size: .8rem; text-transform: uppercase;
+               letter-spacing: .05em; }
+    .tier-high { color: var(--high); } .tier-medium { color: var(--medium); }
+    .tier-low { color: var(--low); }
+    section { background: var(--panel); border: 1px solid #334155; border-radius: 10px;
+              padding: 1rem 1.2rem; margin-bottom: 1.5rem; }
+    h2 { font-size: 1.05rem; margin: 0 0 .8rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+    th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid #334155; }
+    th { color: var(--muted); font-weight: 600; }
+    .pill { display: inline-block; padding: .1rem .5rem; border-radius: 999px;
+            font-size: .72rem; font-weight: 700; }
+    .pill.high { background: #450a0a; color: #fca5a5; }
+    .pill.medium { background: #451a03; color: #fcd34d; }
+    .pill.low { background: #052e16; color: #86efac; }
+    .bar { height: 10px; border-radius: 999px; background: #334155; overflow: hidden; }
+    .bar > span { display: block; height: 100%; background: var(--accent); }
+    .reasons { color: var(--muted); font-size: .8rem; }
+    details summary { cursor: pointer; }
+    footer { color: var(--muted); font-size: .8rem; padding: 1rem 2rem; }
+    code { background: #0b1220; padding: .1rem .35rem; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Academic Integrity Risk Pattern Analysis</h1>
+    <div class="sub">Decision-support dashboard &middot; generated {{ generated_at }}</div>
+  </header>
+  <div class="banner">
+    ⚠ Synthetic data. These indicators prioritise submissions for <strong>human review</strong>
+    and do <strong>not</strong> prove misconduct. Follow the process in <code>docs/ETHICS.md</code>.
+  </div>
+  <main>
+    <div class="cards">
+      <div class="card"><div class="n">{{ summary.total_students }}</div><div class="l">Students</div></div>
+      <div class="card"><div class="n">{{ summary.total_submissions }}</div><div class="l">Submissions</div></div>
+      <div class="card"><div class="n tier-high">{{ summary.tier_counts.high }}</div><div class="l">High risk</div></div>
+      <div class="card"><div class="n tier-medium">{{ summary.tier_counts.medium }}</div><div class="l">Medium risk</div></div>
+      <div class="card"><div class="n tier-low">{{ summary.tier_counts.low }}</div><div class="l">Low risk</div></div>
+    </div>
+
+    <section>
+      <h2>Indicator prevalence (share of submissions flagged)</h2>
+      <table>
+        <tbody>
+        {% for name, rate in summary.indicator_prevalence.items() %}
+          <tr>
+            <td style="width:30%">{{ name.replace('_', ' ') }}</td>
+            <td style="width:50%"><div class="bar"><span style="width: {{ (rate * 100) | round(1) }}%"></span></div></td>
+            <td style="width:20%">{{ (rate * 100) | round(1) }}%</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>Late clustering by assessment</h2>
+      <div class="sub" style="margin-bottom:.6rem">
+        Overall last-minute rate: {{ (summary.late_clustering.overall_last_minute_rate * 100) | round(1) }}%
+      </div>
+      <table>
+        <thead><tr><th>Assessment</th><th>Submissions</th><th>Last-minute</th><th>Late</th><th>Last-minute rate</th></tr></thead>
+        <tbody>
+        {% for a in summary.late_clustering.per_assessment %}
+          <tr>
+            <td>{{ a.assessment_id }}</td>
+            <td>{{ a.submission_count }}</td>
+            <td>{{ a.last_minute_count }}</td>
+            <td>{{ a.late_count }}</td>
+            <td>{{ (a.last_minute_rate * 100) | round(1) }}%</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>Students ranked by composite risk score</h2>
+      <table>
+        <thead><tr><th>Student</th><th>Score</th><th>Tier</th><th>Subs</th><th>Why surfaced</th></tr></thead>
+        <tbody>
+        {% for s in students %}
+          <tr>
+            <td><code>{{ s.student_id }}</code></td>
+            <td>{{ s.composite_score }}</td>
+            <td><span class="pill {{ s.tier }}">{{ s.tier }}</span></td>
+            <td>{{ s.submission_count }}</td>
+            <td class="reasons">
+              {% if s.reasons %}
+                <details><summary>{{ s.reasons|length }} reason(s)</summary>
+                  <ul>{% for r in s.reasons %}<li>{{ r }}</li>{% endfor %}</ul>
+                </details>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+  </main>
+  <footer>
+    Academic Integrity Risk Pattern Analysis &middot; synthetic decision-support tool &middot;
+    not a determination of misconduct.
+  </footer>
+</body>
+</html>

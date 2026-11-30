@@ -1,23 +1,33 @@
+"""Backwards-compatible smoke test for the ``python tests/test_smoke.py`` entry.
+
+Also runnable under pytest.
+"""
+
 from __future__ import annotations
+
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.engine import run  # noqa: E402
+from src.datagen import generate, write_csv  # noqa: E402
+from src.service import build_report  # noqa: E402
 
-def test_run_produces_output():
-    out = ROOT / "output" / "test_run"
-    if out.exists():
-        for f in out.glob("*"):
-            if f.is_file():
-                f.unlink()
-    summary = run(ROOT / "data", out)
-    assert isinstance(summary, dict)
-    assert out.exists()
-    assert any(out.glob("*.json"))
+
+def test_smoke_build_report(tmp_path):
+    data = tmp_path / "submissions.csv"
+    write_csv(generate(num_students=15, seed=11), data)
+    out = tmp_path / "out"
+    result = build_report(data, out)
+    assert result.total_submissions > 0
+    assert (out / "risk_report.json").is_file()
+    assert (out / "dashboard.html").is_file()
+
 
 if __name__ == "__main__":
-    test_run_produces_output()
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        test_smoke_build_report(Path(d))
     print("smoke_ok")

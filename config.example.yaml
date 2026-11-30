@@ -1,0 +1,23 @@
+# Example risk-model configuration. Pass with:
+#   python -m src.cli run --config config.example.yaml
+# Every field is optional; omitted fields fall back to the defaults in
+# src/config.py. The scoring logic is intentionally transparent and auditable.
+
+similarity_threshold: 35          # similarity score (0-100) counted as "high"
+repeated_similarity_min_count: 2  # high-similarity assessments => "repeated"
+last_minute_window_minutes: 30    # minutes before deadline counted as last-minute
+implausible_wpm: 60               # words/active-minute above which pace is implausible
+low_engagement_minutes: 10        # active editing minutes below this => low engagement
+substantive_word_count: 250       # min words for engagement/revision indicators
+few_revisions_max: 1              # revisions at/below this (substantive) => few revisions
+
+medium_tier_min: 25               # composite score (0-100) for "medium"
+high_tier_min: 55                 # composite score for "high"
+
+weights:
+  high_similarity: 0.30
+  repeated_similarity: 0.20
+  late_or_last_minute: 0.15
+  implausible_pace: 0.20
+  low_engagement: 0.10
+  few_revisions: 0.05
