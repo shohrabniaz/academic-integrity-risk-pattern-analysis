@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "academic-integrity-risk-pattern-analysis"
+version = "1.0.0"
+description = "Defensive decision-support analytics for academic integrity risk patterns (synthetic data)."
+authors = [{ name = "Md Shohrab Hossen Niaz" }]
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "pandas>=2.2,<3",
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.30,<1",
+    "pydantic>=2.9,<3",
+    "jinja2>=3.1,<4",
+    "python-dotenv>=1.0,<2",
+    "python-multipart>=0.0.9,<1",
+    "pyyaml>=6.0,<7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8,<9",
+    "httpx>=0.27,<1",
+    "ruff>=0.6,<1",
+]
+
+[project.scripts]
+academic-integrity-risk = "src.cli:main"
+
+[tool.setuptools]
+packages = ["src"]
+
+[tool.setuptools.package-data]
+src = ["templates/*.html"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "W"]
+ignore = ["B008"]  # FastAPI uses `Depends`/`File` defaults in signatures.
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402", "B017"]
+"src/api.py" = ["E402"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]

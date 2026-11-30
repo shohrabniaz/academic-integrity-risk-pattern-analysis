@@ -1,0 +1,11 @@
+services:
+  dashboard:
+    build: .
+    image: academic-integrity-risk-pattern-analysis:latest
+    ports:
+      - "8000:8000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8000
+      AIRPA_DATA_FILE: data/submissions.csv
+    restart: unless-stopped
