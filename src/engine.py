@@ -1,59 +1,226 @@
+"""Analysis engine.
+
+Pipeline: validated submissions -> per-submission indicator findings ->
+per-student composite risk -> cohort summary. The result is a plain
+dictionary-friendly structure that the reporting layer and API serialise to
+JSON or HTML.
+"""
+
 from __future__ import annotations
-import csv
-import json
-from collections import Counter, defaultdict
+
+from collections import Counter
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
-def load_rows(path: Path) -> list[dict]:
-    with path.open(newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+import pandas as pd
 
-def score_text(text: str, positive: set[str], negative: set[str]) -> float:
-    tokens = [t.strip(".,!?").lower() for t in (text or "").split()]
-    if not tokens:
-        return 0.0
-    pos = sum(1 for t in tokens if t in positive)
-    neg = sum(1 for t in tokens if t in negative)
-    return round((pos - neg) / len(tokens), 4)
+from .config import RiskConfig
+from .indicators import SubmissionFinding, evaluate_submission
+from .schema import SubmissionRecord, load_submissions
 
-def analyse(rows: list[dict]) -> dict:
-    positive = {"good", "great", "ok", "resolved", "safe", "legit", "ham"}
-    negative = {"bad", "phish", "malware", "urgent", "fraud", "spam", "breach", "fail", "risk"}
-    labeled = []
-    for r in rows:
-        text = r.get("text") or r.get("subject") or r.get("message") or ""
-        s = score_text(text, positive, negative)
-        label = r.get("label") or ("risk" if s < 0 else "benign")
-        labeled.append({**r, "score": s, "predicted": "risk" if s < 0 else "benign", "label": label})
-    by = Counter(x["predicted"] for x in labeled)
-    matched = sum(1 for x in labeled if x.get("label") and x["label"] == x["predicted"])
+_FLAG_TO_WEIGHT = {
+    "high_similarity": "high_similarity",
+    "last_minute": "late_or_last_minute",
+    "implausible_pace": "implausible_pace",
+    "low_engagement": "low_engagement",
+    "few_revisions": "few_revisions",
+}
+
+
+@dataclass
+class StudentRisk:
+    student_id: str
+    submission_count: int
+    composite_score: float
+    tier: str
+    indicator_rates: dict[str, float]
+    repeated_similarity: bool
+    high_similarity_count: int
+    reasons: list[str] = field(default_factory=list)
+
+
+@dataclass
+class AssessmentClustering:
+    assessment_id: str
+    submission_count: int
+    last_minute_count: int
+    last_minute_rate: float
+    late_count: int
+
+
+@dataclass
+class AnalysisResult:
+    config: dict[str, Any]
+    generated_from_synthetic_data: bool
+    total_students: int
+    total_submissions: int
+    tier_counts: dict[str, int]
+    indicator_prevalence: dict[str, float]
+    late_clustering: dict[str, Any]
+    students: list[StudentRisk]
+    findings: list[SubmissionFinding]
+
+    def to_dict(self, include_findings: bool = True) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "disclaimer": (
+                "Indicators are decision-support signals for trained human "
+                "reviewers, computed from SYNTHETIC data. They do not prove "
+                "academic misconduct."
+            ),
+            "config": self.config,
+            "generated_from_synthetic_data": self.generated_from_synthetic_data,
+            "summary": {
+                "total_students": self.total_students,
+                "total_submissions": self.total_submissions,
+                "tier_counts": self.tier_counts,
+                "indicator_prevalence": self.indicator_prevalence,
+                "late_clustering": self.late_clustering,
+            },
+            "students": [asdict(s) for s in self.students],
+        }
+        if include_findings:
+            data["findings"] = [asdict(f) for f in self.findings]
+        return data
+
+
+def _score_student(
+    student_id: str,
+    findings: list[SubmissionFinding],
+    cfg: RiskConfig,
+) -> StudentRisk:
+    n = len(findings)
+    weights = cfg.weights.as_dict()
+
+    rates = {
+        flag: sum(1 for f in findings if getattr(f, flag)) / n
+        for flag in (
+            "high_similarity",
+            "late_submission",
+            "last_minute",
+            "implausible_pace",
+            "low_engagement",
+            "few_revisions",
+        )
+    }
+    high_sim_count = sum(1 for f in findings if f.high_similarity)
+    repeated = high_sim_count >= cfg.repeated_similarity_min_count
+
+    features = {
+        "high_similarity": rates["high_similarity"],
+        "repeated_similarity": (
+            min(1.0, high_sim_count / cfg.repeated_similarity_min_count)
+            if cfg.repeated_similarity_min_count
+            else 0.0
+        ),
+        "late_or_last_minute": rates["last_minute"],
+        "implausible_pace": rates["implausible_pace"],
+        "low_engagement": rates["low_engagement"],
+        "few_revisions": rates["few_revisions"],
+    }
+    weight_total = sum(weights.values())
+    weighted = sum(weights[k] * features[k] for k in weights)
+    composite = round(100.0 * weighted / weight_total, 2) if weight_total else 0.0
+
+    reasons: list[str] = []
+    for f in findings:
+        for r in f.reasons:
+            tag = f"[{f.assessment_id}] {r}"
+            if tag not in reasons:
+                reasons.append(tag)
+    if repeated:
+        reasons.insert(
+            0,
+            f"Repeated similarity: {high_sim_count} assessments at/above the similarity threshold",
+        )
+
+    return StudentRisk(
+        student_id=student_id,
+        submission_count=n,
+        composite_score=composite,
+        tier=cfg.tier_for(composite),
+        indicator_rates={k: round(v, 3) for k, v in rates.items()},
+        repeated_similarity=repeated,
+        high_similarity_count=high_sim_count,
+        reasons=reasons,
+    )
+
+
+def _cohort_clustering(findings: list[SubmissionFinding]) -> dict[str, Any]:
+    """Describe how submissions cluster near/after deadlines, per assessment."""
+    df = pd.DataFrame(
+        {
+            "assessment_id": [f.assessment_id for f in findings],
+            "last_minute": [f.last_minute for f in findings],
+            "late": [f.late_submission for f in findings],
+        }
+    )
+    per_assessment: list[AssessmentClustering] = []
+    for assessment_id, grp in df.groupby("assessment_id"):
+        count = int(len(grp))
+        lm = int(grp["last_minute"].sum())
+        late = int(grp["late"].sum())
+        per_assessment.append(
+            AssessmentClustering(
+                assessment_id=str(assessment_id),
+                submission_count=count,
+                last_minute_count=lm,
+                last_minute_rate=round(lm / count, 3) if count else 0.0,
+                late_count=late,
+            )
+        )
+    per_assessment.sort(key=lambda a: a.last_minute_rate, reverse=True)
+    total = len(findings)
+    overall_last_minute = sum(1 for f in findings if f.last_minute)
     return {
-        "row_count": len(labeled),
-        "prediction_counts": dict(by),
-        "accuracy_if_labeled": round(matched / max(len(labeled), 1), 3),
-        "samples": labeled[:10],
+        "overall_last_minute_rate": round(overall_last_minute / total, 3) if total else 0.0,
+        "per_assessment": [asdict(a) for a in per_assessment],
     }
 
-def metric_dashboard(rows: list[dict], metric_col: str = "value") -> dict:
-    series = defaultdict(list)
-    for r in rows:
-        key = r.get("category") or r.get("day") or "all"
-        try:
-            series[key].append(float(r.get(metric_col) or r.get("metric") or 0))
-        except ValueError:
-            continue
-    summary = {
-        k: {"count": len(v), "avg": round(sum(v)/len(v), 2) if v else 0, "max": max(v) if v else 0, "min": min(v) if v else 0}
-        for k, v in series.items()
-    }
-    return {"categories": summary, "category_count": len(summary)}
 
-def run(data_dir: Path, out_dir: Path) -> dict:
-    rows = load_rows(data_dir / "dataset.csv")
-    if rows and ("text" in rows[0] or "subject" in rows[0] or "message" in rows[0]):
-        summary, name = analyse(rows), "ai_analysis.json"
-    else:
-        summary, name = metric_dashboard(rows), "analytics_summary.json"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / name).write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    return summary
+def analyse(records: list[SubmissionRecord], cfg: RiskConfig | None = None) -> AnalysisResult:
+    """Run the full analysis over validated records."""
+    cfg = cfg or RiskConfig()
+    if not records:
+        raise ValueError("No submission records to analyse.")
+
+    findings = [evaluate_submission(r, cfg) for r in records]
+
+    by_student: dict[str, list[SubmissionFinding]] = {}
+    for f in findings:
+        by_student.setdefault(f.student_id, []).append(f)
+
+    students = [_score_student(sid, fs, cfg) for sid, fs in by_student.items()]
+    students.sort(key=lambda s: s.composite_score, reverse=True)
+
+    tier_counts = Counter(s.tier for s in students)
+    total = len(findings)
+    prevalence = {
+        flag: round(sum(1 for f in findings if getattr(f, flag)) / total, 3)
+        for flag in (
+            "high_similarity",
+            "late_submission",
+            "last_minute",
+            "implausible_pace",
+            "low_engagement",
+            "few_revisions",
+        )
+    }
+
+    return AnalysisResult(
+        config=cfg.model_dump(),
+        generated_from_synthetic_data=True,
+        total_students=len(students),
+        total_submissions=total,
+        tier_counts={t: int(tier_counts.get(t, 0)) for t in ("high", "medium", "low")},
+        indicator_prevalence=prevalence,
+        late_clustering=_cohort_clustering(findings),
+        students=students,
+        findings=findings,
+    )
+
+
+def analyse_file(data_path: str | Path, cfg: RiskConfig | None = None) -> AnalysisResult:
+    """Load, validate and analyse a submissions CSV file."""
+    records = load_submissions(data_path)
+    return analyse(records, cfg)
